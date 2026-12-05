@@ -572,7 +572,7 @@
       </template>
       <template x-if="!loading && results !== null && !isFeaturedView">
         <span>
-          <strong x-text="total.toLocaleString()"></strong>
+          <strong x-text="(matchTotal && matchTotal > total) ? total.toLocaleString() + ' of ' + matchTotal.toLocaleString() : total.toLocaleString()"></strong>
           <template x-if="searchMode === 'exact'">
             <span x-text="stayNights > 7 ? ' available all weeks' : ' properties'"></span>
           </template>
@@ -1241,6 +1241,7 @@
       townCardOpen: true,
       searchStarted: false,
       total: 0,
+      matchTotal: null,     // true server-side match count when the list is capped by `limit`
       queryMs: 0,
       loading: false,
       searchError: false,
@@ -1341,12 +1342,14 @@
           const data = await r.json();
           this.results = data.results || [];
           this.total   = this.results.length;
+          this.matchTotal = data.total > this.results.length ? data.total : null;
           this.queryMs = data.query_ms || 0;
           this.sortResults();
           this.trackSearch(this.total);
         } catch(e) {
           this.results = [];
           this.total   = 0;
+          this.matchTotal = null;
           this.searchError = true;
           this.trackSearch(0);
         }
@@ -1437,6 +1440,7 @@
           if (this.featuredResults.length) {
             this.results = this.featuredResults;
             this.total   = this.featuredResults.length;
+            this.matchTotal = null;
             this.isFeaturedView = true;
             this.$nextTick(() => this.renderMarkers());
           }
@@ -1554,6 +1558,7 @@
             const raw = data.results || [];
             this.results = raw.filter(r => !r.min_stay_nights || r.min_stay_nights <= nights);
             this.total = this.results.length;
+            this.matchTotal = data.total > raw.length ? data.total : null;
             this.queryMs = data.query_ms || 0;
             if (data.turn_day_suggestion) this.turnDaySuggestion = data.turn_day_suggestion;
             this.sortResults();
@@ -1600,6 +1605,7 @@
         combined.sort((a, b) => a.total_rate - b.total_rate);
         this.results = combined;
         this.total = combined.length;
+        this.matchTotal = null;
         this.bothWeeks = combined;
 
         // Split-stay pairs: meaningful only for stays >= 14 nights
