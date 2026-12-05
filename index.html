@@ -116,6 +116,33 @@
     .filter-section select:focus,
     .filter-section input:focus { outline: 2px solid var(--accent); border-color: transparent; }
 
+    /* Find a home by name (typeahead over /lookup, the same endpoint obx.deals uses) */
+    .name-search { position: relative; }
+    .filter-section input[type="text"] {
+      width: 100%; padding: 0.4rem 0.5rem; box-sizing: border-box;
+      border: 1px solid var(--rule); border-radius: 4px;
+      background: var(--bg); color: var(--ink); font-size: 0.9rem;
+    }
+    .name-list {
+      position: absolute; left: 0; right: 0; z-index: 20; margin-top: 2px;
+      background: var(--bg); border: 1px solid var(--rule); border-radius: 4px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.12); max-height: 18rem; overflow-y: auto;
+    }
+    .name-opt {
+      display: block; width: 100%; text-align: left; padding: 0.45rem 0.6rem;
+      background: none; border: none; border-bottom: 1px solid var(--rule);
+      font-size: 0.85rem; color: var(--ink); cursor: pointer;
+    }
+    .name-opt:last-child { border-bottom: none; }
+    .name-opt:hover, .name-opt:focus { background: rgba(0,0,0,0.05); }
+    .name-meta { display: block; font-size: 0.72rem; color: var(--muted); }
+    .name-chip {
+      display: flex; align-items: center; gap: 0.4rem; margin-top: 0.5rem;
+      padding: 0.3rem 0.6rem; border-radius: 20px; background: var(--accent);
+      color: #fff; font-size: 0.8rem;
+    }
+    .name-chip button { background: none; border: none; color: #fff; cursor: pointer; font-size: 0.9rem; margin-left: auto; }
+
     .toggles { display: flex; flex-wrap: wrap; gap: 0.4rem; }
     .toggle-btn {
       padding: 0.3rem 0.6rem; border-radius: 20px;
@@ -379,6 +406,29 @@
         <button :class="searchMode === 'flexible' && 'active'" @click="setMode('flexible')">Flexible dates</button>
       </div>
 
+      <!-- ── FIND A HOME BY NAME (rental-intel /lookup + /search?property_id=) ── -->
+      <div class="filter-section name-search" @click.outside="nameOpen = false">
+        <label class="filter-label" for="name-q">Find a home by name</label>
+        <input id="name-q" type="text" x-model="nameQ" autocomplete="off"
+               placeholder="House name or listing code…"
+               @input.debounce.300ms="lookupNames()"
+               @focus="nameOpen = nameSuggestions.length > 0"
+               @keydown.escape="nameOpen = false">
+        <div class="name-list" x-show="nameOpen && nameSuggestions.length > 0" style="display:none">
+          <template x-for="s in nameSuggestions" :key="s.canonical_id">
+            <button type="button" class="name-opt" @click="pickName(s)">
+              <span x-text="s.display_name"></span>
+              <span class="name-meta" x-text="[communityLabel(s.community), s.bedrooms ? s.bedrooms + ' BR' : ''].filter(Boolean).join(' · ')"></span>
+            </button>
+          </template>
+        </div>
+        <div x-show="nameMsg" x-text="nameMsg" style="display:none;margin-top:0.4rem;font-size:0.8rem;color:var(--muted)"></div>
+        <div class="name-chip" x-show="nameScope" style="display:none">
+          <span>Showing <strong x-text="nameScope && nameScope.name"></strong></span>
+          <button type="button" @click="clearNameScope()" title="Back to all homes" aria-label="Clear name search">✕</button>
+        </div>
+      </div>
+
       <!-- Group stay (ADR 0266) -- orthogonal to the exact/flexible date
            mode, not a third mode: it changes WHAT gets searched (packages
            of houses instead of single properties) using whichever date
@@ -630,7 +680,15 @@
       <template x-if="!searchError && results !== null && results.length === 0">
         <div class="empty-state">
           <div class="icon">🏖️</div>
-          <div>No results for these filters.</div>
+          <template x-if="nameScope">
+            <div>
+              <div style="color:var(--ink)" x-text="scopeFound === false
+                ? nameScope.name + ': we don\u2019t have current availability for this home.'
+                : nameScope.name + ' isn\u2019t available ' + formatDate(filters.checkin) + (filters.checkout ? '\u2013' + formatDate(filters.checkout) : '') + '.'"></div>
+              <a class="nudge-btn" :href="nameScope.url" target="_blank" rel="noopener" style="text-decoration:none">See its profile and next opening</a>
+            </div>
+          </template>
+          <template x-if="!nameScope"><div>No results for these filters.</div></template>
           <template x-if="turnDaySuggestion">
             <div>
               <div style="margin-top:0.4rem;font-size:0.82rem">
@@ -642,7 +700,7 @@
               </button>
             </div>
           </template>
-          <template x-if="!turnDaySuggestion">
+          <template x-if="!turnDaySuggestion && !nameScope">
             <div style="margin-top:0.4rem;font-size:0.82rem">Try fewer filters or different dates.</div>
           </template>
           <template x-if="searchMode === 'exact' && filters.checkin && filters.checkout">
@@ -1252,6 +1310,13 @@
       townCardOpen: true,
       searchStarted: false,
       total: 0,
+      nameQ: '',            // find-a-home-by-name box
+      nameSuggestions: [],
+      nameOpen: false,
+      nameMsg: '',
+      nameScope: null,      // {property_id, name, url} while a single home is shown
+      scopeFound: null,     // /search `found` for that home (false = no data at all)
+      _nameSeq: 0,
       hasMore: false,       // server has more rows past what's loaded (exact, single week)
       nextOffset: 0,
       loadingMore: false,
@@ -1492,6 +1557,7 @@
       },
 
       resetFilters() {
+        this.nameScope = null; this.scopeFound = null;
         const sat = nextSaturday();
         this.filters = {
           checkin: sat, checkout: addDays(sat, 7),
@@ -1535,6 +1601,11 @@
         // Pass checkout only on single-week calls (no checkinOverride); multi-week
         // parallel calls supply their own per-week checkin and don't need checkout.
         if (!checkinOverride && f.checkout) p.set("checkout", f.checkout);
+        // One named home: dates + property_id only; the sidebar filters don't apply.
+        if (this.nameScope) {
+          p.set("property_id", this.nameScope.property_id);
+          return API + "/search?" + p.toString();
+        }
         if (f.beds > 0)    p.set("beds", f.beds);
         if (f.community)   p.set("community", f.community);
         if (f.pool)        p.set("pool", "true");
@@ -1583,6 +1654,7 @@
             this.results = raw.filter(r => !r.min_stay_nights || r.min_stay_nights <= nights);
             this.total = this.results.length;
             this.nextOffset = raw.length;
+            this.scopeFound = this.nameScope ? (data.found ?? null) : null;
             this.hasMore = !!data.has_more;
             this.loadMoreError = false;
             this.matchTotal = data.total > this.results.length ? data.total : null;
@@ -1601,6 +1673,7 @@
               }))
             );
             this.queryMs = Math.max(...responses.map(d => d.query_ms || 0));
+            this.scopeFound = this.nameScope ? responses.some(d => d.found) : null;
             this.computeMultiWeekResults(responses.map(d => d.results || []), nights);
           }
           this.trackSearch(this.total);
@@ -1664,6 +1737,41 @@
         } else {
           this.splitPairs = null;
         }
+      },
+
+      async lookupNames() {
+        const q = this.nameQ.trim();
+        const seq = ++this._nameSeq;
+        this.nameMsg = '';
+        if (q.length < 2) { this.nameSuggestions = []; this.nameOpen = false; return; }
+        try {
+          const r = await fetch(API + "/lookup?limit=8&q=" + encodeURIComponent(q));
+          if (!r.ok) throw new Error("lookup " + r.status);
+          const data = await r.json();
+          if (seq !== this._nameSeq) return;          // a newer keystroke won
+          this.nameSuggestions = (data.results || []).filter(x => x.property_id);
+          this.nameOpen = this.nameSuggestions.length > 0;
+          if (!this.nameSuggestions.length) this.nameMsg = 'No homes match that name. Try one word of it, or the listing code.';
+        } catch (e) {
+          if (seq === this._nameSeq) { this.nameSuggestions = []; this.nameOpen = false; this.nameMsg = 'Name search is unavailable right now.'; }
+        }
+      },
+
+      pickName(s) {
+        this.nameScope = { property_id: s.property_id, name: s.display_name, url: s.url };
+        this.scopeFound = null;
+        this.nameQ = ''; this.nameSuggestions = []; this.nameOpen = false; this.nameMsg = '';
+        // A single home is an exact-dates, single-property view: no groups, no flex.
+        if (this.group.enabled) { this.group.enabled = false; this.onGroupToggle(); }
+        if (this.searchMode !== 'exact') this.setMode('exact');
+        this.sort = 'price_asc';
+        this.doSearch();
+      },
+
+      clearNameScope() {
+        this.nameScope = null;
+        this.scopeFound = null;
+        this.doSearch();
       },
 
       // Exact, single-week searches are sorted by the server over the whole match
