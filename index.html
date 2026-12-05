@@ -603,7 +603,7 @@
               🔔 Price alert
             </button>
           </template>
-          <select x-model="sort" @change="sortResults()" style="padding:0.3rem 0.5rem;border:1px solid var(--rule);border-radius:4px;background:var(--bg);font-size:0.82rem;color:var(--ink);">
+          <select x-model="sort" @change="onSortChange()" style="padding:0.3rem 0.5rem;border:1px solid var(--rule);border-radius:4px;background:var(--bg);font-size:0.82rem;color:var(--ink);">
             <template x-if="searchMode === 'flexible'">
               <option value="date_asc">Date ↑</option>
             </template>
@@ -790,6 +790,15 @@
               x-show="r.canonical_url" title="View property profile — stable page that survives PM transitions">ⓘ Profile</button>
           </div>
         </a>
+      </template>
+
+      <!-- ── SHOW MORE (rental-intel ADR 0559: exact dates, single week) ── -->
+      <template x-if="hasMore && !loading && searchMode === 'exact'">
+        <div style="text-align:center;padding:0.75rem 0 1.25rem">
+          <button class="nudge-btn" :disabled="loadingMore" @click="loadMore()"
+            x-text="loadingMore ? 'Loading…' : 'Show ' + Math.min(PAGE_SIZE, (matchTotal || 0) - results.length) + ' more'"></button>
+          <div x-show="loadMoreError" style="margin-top:0.4rem;font-size:0.82rem;color:var(--muted)">Couldn't load more. Please try again.</div>
+        </div>
       </template>
 
       <!-- ── SPLIT-STAY PAIRS ──────────────────────────────────── -->
@@ -1122,6 +1131,8 @@
   ]);
   const OCEAN_VIEW_TYPES = new Set(["oceanfront","semi_oceanfront","oceanside","ocean_view"]);
   const GIS_BAD = new Set(["INTERIOR","SLIVER_PEEKABOO"]);
+  const PAGE_SIZE = 100;  // rental-intel ADR 0559
+  const SERVER_SORTS = ['price_asc', 'price_desc', 'best_value', 'beach', 'beds_asc', 'beds_desc'];
   const VIEW_SCORE = {
     oceanfront:100, semi_oceanfront:85, oceanside:70, ocean_view:55,
     soundfront:90,  soundside:65,      sound_view:50, canalfront:45,
@@ -1241,6 +1252,10 @@
       townCardOpen: true,
       searchStarted: false,
       total: 0,
+      hasMore: false,       // server has more rows past what's loaded (exact, single week)
+      nextOffset: 0,
+      loadingMore: false,
+      loadMoreError: false,
       matchTotal: null,     // true server-side match count when the list is capped by `limit`
       queryMs: 0,
       loading: false,
@@ -1343,6 +1358,7 @@
           this.results = data.results || [];
           this.total   = this.results.length;
           this.matchTotal = data.total > this.results.length ? data.total : null;
+          this.hasMore = false;  // flexible dates stays top-100 (ADR 0472)
           this.queryMs = data.query_ms || 0;
           this.sortResults();
           this.trackSearch(this.total);
@@ -1350,6 +1366,7 @@
           this.results = [];
           this.total   = 0;
           this.matchTotal = null;
+          this.hasMore = false;
           this.searchError = true;
           this.trackSearch(0);
         }
@@ -1441,6 +1458,7 @@
             this.results = this.featuredResults;
             this.total   = this.featuredResults.length;
             this.matchTotal = null;
+            this.hasMore = false;
             this.isFeaturedView = true;
             this.$nextTick(() => this.renderMarkers());
           }
@@ -1503,10 +1521,16 @@
         return localDateStr(d);
       },
 
-      buildUrl(checkinOverride) {
+      buildUrl(checkinOverride, opts = {}) {
         const f = this.filters;
         const checkin = checkinOverride || f.checkin;
-        const p = new URLSearchParams({ limit: 200 });
+        // Single-week calls are paged and sorted by the server (ADR 0559); the
+        // per-week parallel calls for multi-week stays keep the 200-row fetch.
+        const p = new URLSearchParams({ limit: checkinOverride ? 200 : PAGE_SIZE });
+        if (!checkinOverride) {
+          if (SERVER_SORTS.includes(this.sort)) p.set("sort", this.sort);
+          if (opts.offset) p.set("offset", opts.offset);
+        }
         if (checkin)       p.set("checkin", checkin);
         // Pass checkout only on single-week calls (no checkinOverride); multi-week
         // parallel calls supply their own per-week checkin and don't need checkout.
@@ -1550,7 +1574,7 @@
           if (checkins.length === 0) checkins.push(this.filters.checkin);
 
           if (checkins.length === 1) {
-            const r = await fetch(this.buildUrl());
+            const r = await fetch(this.buildUrl(null, { offset: 0 }));
             if (!r.ok) throw new Error("search API error: " + r.status);
             const data = await r.json();
             // Server-side min_stay filter applied when checkout passed; client gate
@@ -1558,10 +1582,17 @@
             const raw = data.results || [];
             this.results = raw.filter(r => !r.min_stay_nights || r.min_stay_nights <= nights);
             this.total = this.results.length;
-            this.matchTotal = data.total > raw.length ? data.total : null;
+            this.nextOffset = raw.length;
+            this.hasMore = !!data.has_more;
+            this.loadMoreError = false;
+            this.matchTotal = data.total > this.results.length ? data.total : null;
             this.queryMs = data.query_ms || 0;
             if (data.turn_day_suggestion) this.turnDaySuggestion = data.turn_day_suggestion;
-            this.sortResults();
+            // The server already ordered the whole match set; only fall back to
+            // the browser sort for a sort key the API doesn't know.
+            // An API from before ADR 0559 ignores `sort`/`offset` and omits `offset`
+            // from the response; sort in the browser then, as before.
+            if (data.offset === undefined || !SERVER_SORTS.includes(this.sort)) this.sortResults();
           } else {
             const responses = await Promise.all(
               checkins.map(c => fetch(this.buildUrl(c)).then(r => {
@@ -1576,6 +1607,7 @@
           this.$nextTick(() => this.renderMarkers());
         } catch (e) {
           this.results = [];
+          this.hasMore = false;
           this.searchError = true;
           this.trackSearch(0);
         } finally {
@@ -1606,6 +1638,7 @@
         this.results = combined;
         this.total = combined.length;
         this.matchTotal = null;
+        this.hasMore = false;
         this.bothWeeks = combined;
 
         // Split-stay pairs: meaningful only for stays >= 14 nights
@@ -1630,6 +1663,42 @@
           this.splitPairs = pairs.slice(0, 5);
         } else {
           this.splitPairs = null;
+        }
+      },
+
+      // Exact, single-week searches are sorted by the server over the whole match
+      // set (rental-intel ADR 0559), so a new sort is a new query, not a re-sort of
+      // the rows already loaded. Everything else keeps the browser sort.
+      onSortChange() {
+        const serverSorted = this.searchMode === 'exact' && !this.group.enabled
+          && this.stayNights <= 7 && SERVER_SORTS.includes(this.sort);
+        if (serverSorted && this.results !== null) return this.doSearch();
+        this.sortResults();
+      },
+
+      async loadMore() {
+        if (this.loadingMore || !this.hasMore) return;
+        this.loadingMore = true;
+        this.loadMoreError = false;
+        try {
+          const r = await fetch(this.buildUrl(null, { offset: this.nextOffset }));
+          if (!r.ok) throw new Error("search API error: " + r.status);
+          const data = await r.json();
+          const raw = data.results || [];
+          const have = new Set(this.results.map(x => x.property_id));
+          const nights = this.stayNights;
+          const fresh = raw.filter(x => !have.has(x.property_id)
+            && (!x.min_stay_nights || x.min_stay_nights <= nights));
+          this.results = [...this.results, ...fresh];   // keep the server's order
+          this.total = this.results.length;
+          this.nextOffset += raw.length;
+          this.hasMore = !!data.has_more;
+          this.matchTotal = data.total > this.results.length ? data.total : null;
+          this.$nextTick(() => this.renderMarkers());
+        } catch (e) {
+          this.loadMoreError = true;
+        } finally {
+          this.loadingMore = false;
         }
       },
 
