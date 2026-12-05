@@ -842,7 +842,7 @@
             <template x-if="r.street_address">
               <div class="card-location" x-text="'📍 ' + r.street_address"></div>
             </template>
-            <template x-if="(r.canonical_avg_rating || r.rating) && (r.canonical_total_reviews || r.review_count)">
+            <template x-if="r.canonical_total_reviews || r.review_count">
               <div class="card-location" x-text="ratingLabel(r)"></div>
             </template>
             <button class="zoom-btn" @click.prevent.stop="zoomTo(r)"
@@ -2117,7 +2117,9 @@
       ratingLabel(r) {
         const rating = r.canonical_avg_rating || r.rating;
         const n = r.canonical_total_reviews || r.review_count;
-        return "⭐ " + rating.toFixed(1) + " (" + n + " review" + (n === 1 ? "" : "s") + ")";
+        const count = n + " review" + (n === 1 ? "" : "s");
+        // Some sources (Twiddy, ADR 0563) publish reviews but no usable star rating.
+        return rating ? "⭐ " + rating.toFixed(1) + " (" + count + ")" : count;
       },
 
       viewLabel(r) {
