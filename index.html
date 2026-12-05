@@ -747,7 +747,7 @@
           <div class="card-img-placeholder" :style="r.image_url ? 'display:none' : ''">🏠</div>
           <div class="card-body">
             <div class="card-name" x-text="r.property_name"></div>
-            <div class="card-meta" x-text="bedsLabel(r) + ' · ' + viewLabel(r)"></div>
+            <div class="card-meta" x-text="[bedsLabel(r), viewLabel(r)].filter(Boolean).join(' · ')"></div>
             <div class="card-badges">
               <template x-if="r.sponsored">
                 <span class="badge sponsored" title="Sponsored — the owner subscribes to OBX Owner Hub. Shown first when it matches your search.">Sponsored</span>
@@ -797,7 +797,7 @@
               <template x-if="r.has_pool"><span class="badge" title="Property has a pool">🏊 Pool</span></template>
               <template x-if="r.has_hot_tub"><span class="badge" title="Property has a hot tub">♨️ Hot tub</span></template>
               <template x-if="r.pet_friendly"><span class="badge" title="Pets allowed — confirm breed/size restrictions with the property manager">🐾 Pets ok</span></template>
-              <template x-if="r.min_stay_nights > 0">
+              <template x-if="r.min_stay_nights > 1">
                 <span class="badge"
                   :title="'Minimum stay of ' + r.min_stay_nights + ' nights required — shorter stays may not be bookable for this week'"
                   x-text="'⏱ ' + r.min_stay_nights + '-night min'"></span>
@@ -843,7 +843,7 @@
               <div class="card-location" x-text="'📍 ' + r.street_address"></div>
             </template>
             <template x-if="(r.canonical_avg_rating || r.rating) && (r.canonical_total_reviews || r.review_count)">
-              <div class="card-location" x-text="'⭐ ' + (r.canonical_avg_rating || r.rating).toFixed(1) + ' (' + (r.canonical_total_reviews || r.review_count) + ' reviews)'"></div>
+              <div class="card-location" x-text="ratingLabel(r)"></div>
             </template>
             <button class="zoom-btn" @click.prevent.stop="zoomTo(r)"
               x-show="r.latitude && r.longitude" title="Zoom map to this property">📍 Map</button>
@@ -1968,7 +1968,7 @@
 
       rateNote(r) {
         const pmc = this.pmcLabel(r.pmc);
-        const pct = r.market_pct ? ` · ${Math.round(r.market_pct)}th pct` : "";
+        const pct = r.market_pct ? ` · ${this.ordinal(Math.round(r.market_pct))} pct` : "";
         if (r.rate_is_exact) return pmc + " · incl. fees" + pct;
         if (GUEST_RATE_PMCS.has(r.pmc)) return pmc + " · incl. fees" + pct;
         const base = r.allin_rate || r.weekly_rate;
@@ -2101,10 +2101,23 @@
       // ── LABELS ───────────────────────────────────────────────────────
 
       bedsLabel(r) {
-        const beds = r.bedrooms ? r.bedrooms + "BR" : "";
-        const baths = r.bathrooms ? " / " + r.bathrooms + "BA" : "";
-        const occ = r.max_occupancy ? " · Sleeps " + r.max_occupancy : "";
-        return beds + baths + occ;
+        const rooms = [r.bedrooms ? r.bedrooms + "BR" : "", r.bathrooms ? r.bathrooms + "BA" : ""]
+          .filter(Boolean).join(" / ");
+        const occ = r.max_occupancy ? "Sleeps " + r.max_occupancy : "";
+        return [rooms, occ].filter(Boolean).join(" · ");
+      },
+
+      // 1st, 2nd, 3rd, 4th ... 11th, 12th, 13th, 21st
+      ordinal(n) {
+        const v = n % 100;
+        if (v >= 11 && v <= 13) return n + "th";
+        return n + ({ 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th");
+      },
+
+      ratingLabel(r) {
+        const rating = r.canonical_avg_rating || r.rating;
+        const n = r.canonical_total_reviews || r.review_count;
+        return "⭐ " + rating.toFixed(1) + " (" + n + " review" + (n === 1 ? "" : "s") + ")";
       },
 
       viewLabel(r) {
