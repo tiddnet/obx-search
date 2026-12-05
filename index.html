@@ -622,12 +622,15 @@
       </template>
       <template x-if="!loading && results !== null && !isFeaturedView">
         <span>
-          <strong x-text="(matchTotal && matchTotal > total) ? total.toLocaleString() + ' of ' + matchTotal.toLocaleString() : total.toLocaleString()"></strong>
+          <strong x-text="headlineCount"></strong>
           <template x-if="searchMode === 'exact'">
             <span x-text="stayNights > 7 ? ' available all weeks' : ' properties'"></span>
           </template>
           <template x-if="searchMode === 'flexible'">
             <span> openings</span>
+          </template>
+          <template x-if="searchMode === 'exact' && nearbyTotal > 0">
+            <span x-text="' \u00b7 ' + nearbyTotal.toLocaleString() + ' more on nearby dates'"></span>
           </template>
           <template x-if="splitPairs && splitPairs.length > 0">
             <span x-text="' · ' + splitPairs.length + ' split-stay option' + (splitPairs.length > 1 ? 's' : '')"></span>
@@ -728,6 +731,11 @@
         </details>
       </template>
       <template x-for="(r, i) in results || []" :key="searchMode === 'flexible' ? r.property_id + '_' + (r.week_of || '') + '_' + i : r.property_id">
+        <div style="display:contents">
+        <template x-if="isFirstNearby(i)">
+          <div class="results-section-label" style="margin-top:0.75rem"
+               x-text="'Available on nearby dates \u00b7 not open for exactly ' + formatDate(filters.checkin) + (filters.checkout ? '\u2013' + formatDate(filters.checkout) : '')"></div>
+        </template>
         <a class="card" :class="activeId === r.property_id && 'active'"
            :href="r.url" target="_blank" rel="noopener"
            @click="trackClick(r)"
@@ -795,9 +803,9 @@
                   x-text="'⏱ ' + r.min_stay_nights + '-night min'"></span>
               </template>
               <template x-if="r.date_offset > 0">
-                <span class="badge" style="background:#e8f4ff;color:#1d4ed8"
-                  :title="'You searched ' + formatDate(filters.checkin) + (filters.checkout ? '–' + formatDate(filters.checkout) : '') + '. Nearest available window: ' + actualDates(r)"
-                  x-text="'📅 ' + actualDates(r)"></span>
+                <span class="badge" style="background:#fff4e0;color:#b45309"
+                  :title="'You searched ' + formatDate(filters.checkin) + (filters.checkout ? '–' + formatDate(filters.checkout) : '') + '. This home is not open for those exact dates; its nearest available window is ' + actualDates(r) + '.'"
+                  x-text="'📅 ' + actualDates(r) + ' · ' + r.date_offset + (r.date_offset > 1 ? ' days ' : ' day ') + (r.week_of > filters.checkin ? 'later' : 'earlier')"></span>
               </template>
               <template x-if="r.pmc === 'brindley_beach'">
                 <span class="badge" title="Brindley Beach properties allow flexible check-in days — not restricted to Saturday arrivals">📅 Flex check-in</span>
@@ -848,6 +856,7 @@
               x-show="r.canonical_url" title="View property profile — stable page that survives PM transitions">ⓘ Profile</button>
           </div>
         </a>
+        </div>
       </template>
 
       <!-- ── SHOW MORE (rental-intel ADR 0559: exact dates, single week) ── -->
@@ -1295,6 +1304,26 @@
       saveSearchSubmitting: false,
       saveSearchDone: false,
       saveSearchError: "",
+      // Header count: when some results are nearby-date rows, "properties" counts only
+      // the exact matches (ADR 0560); otherwise the capped "N of TOTAL" (ADR 0559).
+      get headlineCount() {
+        if (this.nearbyTotal > 0 && this.exactTotal !== null) {
+          const shown = (this.results || []).filter(r => !r.date_offset).length;
+          return shown < this.exactTotal
+            ? shown.toLocaleString() + ' of ' + this.exactTotal.toLocaleString()
+            : this.exactTotal.toLocaleString();
+        }
+        return (this.matchTotal && this.matchTotal > this.total)
+          ? this.total.toLocaleString() + ' of ' + this.matchTotal.toLocaleString()
+          : this.total.toLocaleString();
+      },
+
+      isFirstNearby(i) {
+        const r = this.results && this.results[i];
+        return !!r && this.nearbyTotal > 0 && r.date_offset > 0
+          && (i === 0 || !(this.results[i - 1].date_offset > 0));
+      },
+
       get stayNights() {
         if (!this.filters.checkin || !this.filters.checkout) return 7;
         const n = Math.round(
@@ -1317,6 +1346,8 @@
       nameScope: null,      // {property_id, name, url} while a single home is shown
       scopeFound: null,     // /search `found` for that home (false = no data at all)
       _nameSeq: 0,
+      exactTotal: null,     // rental-intel ADR 0560: matches for exactly the searched dates
+      nearbyTotal: 0,       // homes open one day off (shown after the exact matches)
       hasMore: false,       // server has more rows past what's loaded (exact, single week)
       nextOffset: 0,
       loadingMore: false,
@@ -1424,6 +1455,7 @@
           this.total   = this.results.length;
           this.matchTotal = data.total > this.results.length ? data.total : null;
           this.hasMore = false;  // flexible dates stays top-100 (ADR 0472)
+          this.exactTotal = null; this.nearbyTotal = 0;
           this.queryMs = data.query_ms || 0;
           this.sortResults();
           this.trackSearch(this.total);
@@ -1432,6 +1464,7 @@
           this.total   = 0;
           this.matchTotal = null;
           this.hasMore = false;
+          this.exactTotal = null; this.nearbyTotal = 0;
           this.searchError = true;
           this.trackSearch(0);
         }
@@ -1524,6 +1557,7 @@
             this.total   = this.featuredResults.length;
             this.matchTotal = null;
             this.hasMore = false;
+            this.exactTotal = null; this.nearbyTotal = 0;
             this.isFeaturedView = true;
             this.$nextTick(() => this.renderMarkers());
           }
@@ -1655,6 +1689,8 @@
             this.total = this.results.length;
             this.nextOffset = raw.length;
             this.scopeFound = this.nameScope ? (data.found ?? null) : null;
+            this.exactTotal = data.exact_total ?? null;
+            this.nearbyTotal = data.nearby_total || 0;
             this.hasMore = !!data.has_more;
             this.loadMoreError = false;
             this.matchTotal = data.total > this.results.length ? data.total : null;
@@ -1681,6 +1717,7 @@
         } catch (e) {
           this.results = [];
           this.hasMore = false;
+          this.exactTotal = null; this.nearbyTotal = 0;
           this.searchError = true;
           this.trackSearch(0);
         } finally {
@@ -1712,6 +1749,7 @@
         this.total = combined.length;
         this.matchTotal = null;
         this.hasMore = false;
+        this.exactTotal = null; this.nearbyTotal = 0;
         this.bothWeeks = combined;
 
         // Split-stay pairs: meaningful only for stays >= 14 nights
@@ -1801,6 +1839,8 @@
           this.total = this.results.length;
           this.nextOffset += raw.length;
           this.hasMore = !!data.has_more;
+          this.exactTotal = data.exact_total ?? this.exactTotal;
+          this.nearbyTotal = data.nearby_total ?? this.nearbyTotal;
           this.matchTotal = data.total > this.results.length ? data.total : null;
           this.$nextTick(() => this.renderMarkers());
         } catch (e) {
